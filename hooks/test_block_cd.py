@@ -193,6 +193,62 @@ CASES = [
     ("a=1 b=2 echo hi", False),
 
     # ============================================================
+    # NEW Tier 1: complex parameter expansion at command position (BLOCK)
+    # ============================================================
+    ("x=zcdz; ${x:1:2} /tmp", True),      # substring
+    ("x=zcd; ${x#z} /tmp", True),         # strip prefix
+    ("x=cdz; ${x%z} /tmp", True),         # strip suffix
+    ('x=CD; "${x,,}" /tmp', True),        # lowercase
+    ("x=xd; ${x/x/c} /tmp", True),        # replace
+    ("${x:-cd} /tmp", True),              # default value
+    ("name=x; x=cd; ${!name} /tmp", True),  # indirect
+    ("a=c; b=d; ${a}${b} /tmp", True),    # concat 2 vars
+    ("x=c; ${x}d /tmp", True),            # var + literal
+    ("x=d; c${x} /tmp", True),            # literal + var
+    # negative: complex expansion that resolves to harmless thing — still block (we can't
+    # statically verify, so be conservative). Document in README.
+    # legitimate-looking case that we'll catch (acceptable false positive):
+    ("${HOME:-/tmp}/script", True),       # default expansion at command position
+
+    # ============================================================
+    # NEW Tier 2: assignment builtins
+    # ============================================================
+    ("declare x=cd; $x /tmp", True),
+    ("export x=cd; $x /tmp", True),
+    ("readonly x=cd; $x /tmp", True),
+    ("typeset x=cd; $x /tmp", True),
+    ("local x=cd; $x /tmp", True),        # only valid inside a function but parse-wise same
+    ("declare x=ls; $x /tmp", False),     # harmless value
+    ("export FOO=bar", False),            # assignment builtin used legitimately
+
+    # ============================================================
+    # NEW Tier 4: time/! prefix and brace expansion
+    # ============================================================
+    ("time cd /tmp", True),
+    ("time ls", False),                   # time prefix with harmless cmd
+    ("! cd /tmp", True),                  # ! is logical-negation prefix
+    ("{cd,ls} /tmp", True),               # brace expansion includes cd
+    ("{ls,echo} /tmp", False),            # brace expansion with no blocked alt
+    ("c{d,p} /tmp", True),                # partial brace: cd/cp -> cd blocked
+    ("{a,b}.txt", False),                 # brace not in command position
+
+    # ============================================================
+    # NEW Tier 5a: pathed command (path stripped to basename)
+    # ============================================================
+    ("./cd /tmp", True),
+    ("/usr/bin/cd /tmp", True),
+    ("/usr/local/bin/cd /tmp", True),
+    ("../cd /tmp", True),
+    ("./cdrom-check", False),             # basename is cdrom-check, not cd
+    ("./script", False),                  # basename "script", not blocked
+    ("/usr/bin/git status", False),
+
+    # ============================================================
+    # case statement (bashlex bug — caught by fallback regex)
+    # ============================================================
+    ("case x in *) cd /tmp ;; esac", True),
+
+    # ============================================================
     # Edge cases
     # ============================================================
     ("", False),                          # empty command
@@ -202,10 +258,15 @@ CASES = [
 ]
 
 
+PROJECT_DIR = HOOK.parent
+
+
 def run_hook(cmd: str) -> int:
+    """Invoke the hook the same way Claude Code does, via `uv run` so bashlex
+    is available."""
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
     result = subprocess.run(
-        [sys.executable, str(HOOK)],
+        ["uv", "run", "--project", str(PROJECT_DIR), "python", str(HOOK)],
         input=payload,
         capture_output=True,
         text=True,
