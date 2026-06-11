@@ -1,4 +1,7 @@
-"""PreToolUse hook for Bash: reject commands that change working directory
+"""
+Guard-Bash: PreToolUse hook for Claude-Code's Bash
+
+Reject commands that change working directory
 or run arbitrary code via opaque indirection.
 
 To add or remove blocked commands, edit BLOCKED_KEYWORDS below.
@@ -12,7 +15,8 @@ import sys
 import bashlex
 
 
-# === EDIT ME: commands that are blocked when used in command position ===
+# Add/remove items in the list below to adapt to your needes.
+# These are handled as keywords. Combination of words won't work.
 BLOCKED_KEYWORDS: set[str] = {
     "cd",
     "source",
@@ -24,32 +28,43 @@ BLOCKED_KEYWORDS: set[str] = {
     "builtin",
     "command",
 }
-# ========================================================================
 
-# Builtins that act like assignments (when used with the simple VAR=value form).
+
+# Builtins that act like assignments
+#
+# Relevant when used with the simple VAR=value form.
 # We harvest those args into the var-table so $VAR resolves later.
 _ASSIGNMENT_BUILTINS: set[str] = {"declare", "export", "readonly", "typeset", "local"}
 
-# Bash parameter-expansion operators inside `${...}` — their presence means
-# the expansion is non-trivial (substring, strip, replace, case-mod, indirect),
-# so we refuse it at command position rather than try to evaluate it.
+# Bash parameter-expansion operators inside `${...}`
+#
+# Their presence means the expansion is non-trivial (substring, strip,
+# replace, case-mod, indirect, and other kinds of black magic).
+# The model shouldn't be doing stuff like that, so we refuse it right away
+# instead of trying to evaluate it.
 _PARAM_TRANSFORM_RE = re.compile(r"[:#%/^,@!*]")
 
+# Assignment detection
 _ASSIGN_TOKEN_RE = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.DOTALL)
 
-# ANSI-C quoting ($'...') is a bash extension that bashlex doesn't recognize
-# (it parses `$'cd'` as `$` + `''`). Pre-process:
-#   safe form     $'literal'  -> 'literal'   (bashlex sees the literal)
-#   dangerous     $'\xNN...'  -> refuse outright (almost always evasion)
+# ANSI-C quoting $'...'
+#
+# $'...' is a bash extension that bashlex doesn't recognize (it parses
+# `$'cd'` as `$` + `'cd'`).
+# Pre-process:
+#   - safe form: $'literal' -> 'literal' (bashlex sees the literal)
+#   - dangerous: $'\xNN...' -> refuse outright (almost always evasion)
 _ANSI_C_SAFE_RE = re.compile(r"\$'([^'\\]*)'")
 _ANSI_C_ESCAPED_RE = re.compile(r"\$'[^']*\\[^']*'")
 
 
 def _strip_command_prefixes(s: str) -> str:
-    """Strip `time` and `!` command prefixes at command positions. They are
-    pipeline modifiers, not the actual command — bashlex chokes on `time`
-    entirely and `!` changes the AST shape. Quote-aware: only strips outside
-    quoted regions, and only after a separator or at start."""
+    """
+    Strip `time` and `!` command prefixes at command positions.
+
+    They are pipeline modifiers, not the actual command. Bashlex doesn't
+    understand `time` and `!` changes the AST shape.
+    """
     out: list[str] = []
     i, n = 0, len(s)
     quote: str | None = None
@@ -96,9 +111,12 @@ def _strip_command_prefixes(s: str) -> str:
 
 
 def _brace_expand(s: str) -> list[str]:
-    """Recursively expand simple `{a,b,c}` brace patterns (no nesting, no
-    ranges). Returns the list of resulting strings. Falls back to [s] if no
-    expansion applies."""
+    """
+    Recursively expand simple `{a,b,c}` brace patterns
+
+    Doesn't support nesting and ranges. Returns the list of resulting strings.
+    Falls back to [s] if no expansion applies.
+    """
     depth = 0
     start = -1
     for i, c in enumerate(s):
@@ -122,9 +140,12 @@ def _brace_expand(s: str) -> list[str]:
 
 
 def _build_fallback_re() -> "re.Pattern[str]":
-    """Regex fallback used when bashlex fails to parse (e.g., `case`, some
-    `time`-prefixed forms). Mirrors the original shlex-based command-position
-    detector."""
+    """
+    Regex fallback for bashlex parse failure
+
+    For example, `case` and some `time`-prefixed forms.
+    Mirrors the original shlex-based command-position detector.
+    """
     def kw_alt(k: str) -> str:
         esc = re.escape(k)
         return f"'{esc}'|\"{esc}\"|`{esc}`|{esc}"
@@ -144,11 +165,13 @@ _FALLBACK_RE = _build_fallback_re()
 
 
 def _rewrite_compound_ops(s: str) -> str:
-    """Rewrite unquoted `&&` and `||` to `;`. Works around bashlex issue #54
-    (https://github.com/idank/bashlex/issues/54) — bashlex's parser fails on
-    `&&`/`||` inside `$(...)` because its grammar-correction hack only patches
-    `;`-terminated lists. We only need keyword-in-command-position structure
-    for our check; short-circuit semantics don't matter."""
+    """
+    Rewrite unquoted `&&` and `||` to `;`.
+
+    Workaround bashlex's issue #54 (https://github.com/idank/bashlex/issues/54)
+    Bashlex's parser fails on `&&` and `||` inside `$(...)`.
+    We only need keyword-in-command-position structure for our check.
+    """
     out: list[str] = []
     i, n = 0, len(s)
     quote: str | None = None
@@ -180,10 +203,13 @@ def _rewrite_compound_ops(s: str) -> str:
 
 
 def _parse(command: str):
-    """Parse via bashlex. Retry with `: ` prepended on failure — bashlex
-    rejects a bare `$(...)` as a top-level command but accepts it as an
-    argument to the null command. The synthetic `:` is harmless: it's not
-    a blocked keyword, and we still recurse into its argument list."""
+    """
+    Parse via bashlex.
+
+    Retry with `: ` prepended on failure
+    Bashlex rejects a bare `$(...)` as a top-level command but accepts it as an
+    argument to the null command.
+    """
     try:
         return bashlex.parse(command)
     except Exception:
@@ -204,8 +230,12 @@ _RESIDUAL_QUOTES_RE = re.compile(r"['\"]")
 
 
 def _is_complex_param_expansion(word_node) -> bool:
-    """True if the command word is a non-trivial parameter expansion (concat,
-    transform, indirect, partial). Bare `$VAR` or `${VAR}` returns False."""
+    """
+    Complex parameter expansion detection
+
+    True if the command word is a non-trivial parameter expansion (concat,
+    transform, indirect, partial). Bare `$VAR` or `${VAR}` returns False.
+    """
     parts = getattr(word_node, "parts", None) or []
     if not parts:
         return False
@@ -222,7 +252,10 @@ def _is_complex_param_expansion(word_node) -> bool:
 
 
 def _resolve_command_word(word_node, var_table: dict[str, str]) -> str:
-    """If the word is exactly $VAR or ${VAR} and VAR is known, return its
+    """
+    Best-effort variable-to-value substitution
+
+    If the word is exactly $VAR or ${VAR} and VAR is known, return its
     value; otherwise return bashlex's resolved text, basename-stripped.
 
     bashlex's quote-stripping is single-pass, so `'c''d'` arrives as `c''d`.
@@ -267,7 +300,6 @@ def _walk(node, var_table: dict[str, str]) -> tuple[bool, str]:
 
 def _check_command(node, var_table: dict[str, str]) -> tuple[bool, str]:
     command_word_seen = False
-    command_word_value: str | None = None
     for i, part in enumerate(node.parts):
         if part.kind == "assignment":
             name, _, value = part.word.partition("=")
@@ -295,7 +327,6 @@ def _check_command(node, var_table: dict[str, str]) -> tuple[bool, str]:
                 return True, "complex parameter expansion at command position is forbidden"
 
             resolved = _resolve_command_word(part, var_table)
-            command_word_value = resolved
 
             # Brace expansion: check every alternative.
             for candidate in _brace_expand(resolved):
@@ -322,8 +353,6 @@ def is_blocked(command: str) -> tuple[bool, str]:
     if ansi_c_reason:
         return True, ansi_c_reason
 
-    # `&&`/`||` rewritten to `;` (bashlex #54); `time`/`!` prefixes stripped
-    # (bashlex chokes on `time`, and `!` only flips exit code).
     normalized = _rewrite_compound_ops(normalized)
     normalized = _strip_command_prefixes(normalized)
 
@@ -348,7 +377,7 @@ def main() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception as e:
-        print(f"block-cd hook: failed to parse stdin JSON: {e}", file=sys.stderr)
+        print(f"guard-bash hook: failed to parse stdin JSON: {e}", file=sys.stderr)
         return 0
 
     command = (payload.get("tool_input") or {}).get("command", "")
@@ -359,19 +388,19 @@ def main() -> int:
     if not blocked:
         return 0
 
-    print(
-        f"BLOCKED: {reason}.\n"
-        f"Forbidden keywords: {', '.join(sorted(BLOCKED_KEYWORDS))}.\n"
-        "Stay in the session's starting working directory at all times,\n"
-        "and do not run arbitrary code via indirection.\n"
-        "Use absolute paths, or per-tool working-directory flags:\n"
-        "  git -C <path> ...\n"
-        "  npm --prefix <path> ...\n"
-        "  make -C <path> ...\n"
-        "  pytest --rootdir <path> ...\n"
+    feedback = '\n'.join([
+        f"BLOCKED: {reason}.",
+        f"Forbidden keywords: {', '.join(sorted(BLOCKED_KEYWORDS))}.",
+        "Stay in the session's starting working directory at all times,",
+        "and do not run arbitrary code via opaque indirection.",
+        "Use proper file paths and per-tool working-directory flags such as:",
+        "  git -C <path> ...",
+        "  npm --prefix <path> ...",
+        "  make -C <path> ...",
+        "  pytest --rootdir <path> ...",
         f"Rejected command: {command}",
-        file=sys.stderr,
-    )
+    ])
+    print(feedback, file=sys.stderr)
     return 2
 
 
