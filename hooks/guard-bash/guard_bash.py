@@ -1,8 +1,3 @@
-#!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.10"
-# dependencies = ["bashlex>=0.18"]
-# ///
 """PreToolUse hook for Bash: reject commands that change working directory
 or run arbitrary code via opaque indirection.
 

@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --project ~/.claude/hooks/guard-bash guard-bash"
+          }
+        ]
+      }
+    ]
+  }
+}

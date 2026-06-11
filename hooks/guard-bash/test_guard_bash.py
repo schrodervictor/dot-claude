@@ -2,21 +2,15 @@
 
 Run: uv run --project hooks/guard-bash pytest
 """
-import importlib.util
 import json
 import subprocess
 from pathlib import Path
 
 import pytest
 
-HOOK = Path(__file__).parent / "guard-bash.py"
+from guard_bash import is_blocked
 
-spec = importlib.util.spec_from_file_location("guard_bash", HOOK)
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-
-# is_blocked(cmd) -> (bool, reason_str)
-is_blocked = mod.is_blocked
+HOOK_DIR = Path(__file__).parent
 
 
 # (command, should_block, optional label) — tested via is_blocked()
@@ -240,7 +234,6 @@ CASES = [
 ]
 
 
-PROJECT_DIR = HOOK.parent
 
 E2E_CASES = [
     ("cd /tmp", 2),
@@ -262,7 +255,7 @@ def test_is_blocked(cmd, should_block):
 def test_e2e_exit_code(cmd, want_rc):
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}})
     result = subprocess.run(
-        ["uv", "run", "--project", str(PROJECT_DIR), "python", str(HOOK)],
+        ["uv", "run", "--project", str(HOOK_DIR), "guard-bash"],
         input=payload,
         capture_output=True,
         text=True,
